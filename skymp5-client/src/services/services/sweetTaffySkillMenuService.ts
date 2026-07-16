@@ -32,6 +32,9 @@ export class SweetTaffySkillMenuService extends ClientListener {
     }
 
     private hasSweetPie(): boolean {
+        if (typeof this.sp.Game.getModCount !== "function") {
+            return false;
+        }
         const modCount = this.sp.Game.getModCount();
         for (let i = 0; i < modCount; ++i) {
             if (this.sp.Game.getModName(i).toLowerCase().includes('sweetpie')) {

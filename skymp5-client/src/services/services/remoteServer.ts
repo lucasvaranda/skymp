@@ -572,9 +572,23 @@ export class RemoteServer extends ClientListener {
           if (!spawnTask.running) {
             spawnTask.running = true;
 
+            const doSpawn = () => {
+            // Game.getModCount/getModName are handled by callNative's special
+            // case (reads TESDataHandler directly). The generated Game class does
+            // not expose them as methods on this runtime, so call them through
+            // callNative. It throws while still at the main menu (no data handler
+            // yet), so retry each tick until the world is loaded.
+            let modCount: number;
+            try {
+              modCount = this.sp.callNative("Game", "getModCount", undefined) as number;
+            } catch (e) {
+              once('tick', doSpawn);
+              return;
+            }
+
             let loadOrder = new Array<string>();
-            for (let i = 0; i < this.sp.Game.getModCount(); ++i) {
-              loadOrder.push(this.sp.Game.getModName(i));
+            for (let i = 0; i < modCount; ++i) {
+              loadOrder.push(this.sp.callNative("Game", "getModName", undefined, i) as string);
             }
 
             logTrace(this, `loading game in world/cell`, msg.transform.worldOrCell.toString(16));
@@ -612,6 +626,8 @@ export class RemoteServer extends ClientListener {
                 applyAppearanceToPlayer(msg.appearance);
               }
             });
+            };
+            doSpawn();
           }
         });
       });
