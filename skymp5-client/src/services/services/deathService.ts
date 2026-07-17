@@ -9,6 +9,9 @@ export class DeathService extends ClientListener {
   constructor(private sp: Sp, private controller: CombinedController) {
     super();
     controller.once("update", () => this.onceUpdate());
+    // Re-apply deferred kill after every game load: loading a save resets it,
+    // and the spawn/respawn flow loads saves via LoadGameService.
+    controller.emitter.on("gameLoad", () => this.onceUpdate());
     controller.emitter.on("applyDeathStateEvent", (e) => this.onApplyDeathState(e));
     this.hookDisableKillMoves();
     this.hookDisableStagger();
@@ -21,7 +24,15 @@ export class DeathService extends ClientListener {
 
   private onceUpdate() {
     const player = this.sp.Game.getPlayer();
-    player?.startDeferredKill();
+    if (!player) {
+      // Player not ready yet (e.g. still at the main menu) — retry each update
+      // until it exists. Without this, deferred kill is silently skipped and
+      // the player can die locally (vanilla death + save reload), which kicks
+      // the client into single-player mode.
+      this.controller.once("update", () => this.onceUpdate());
+      return;
+    }
+    player.startDeferredKill();
   }
 
   private onApplyDeathState(e: ApplyDeathStateEvent) {
