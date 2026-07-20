@@ -1,32 +1,30 @@
 # Setup completo — do fork zerado ao servidor RP no ar
 
-Runbook de reprodução do nosso servidor de Skyrim RP (skymp). Segue isto do zero
-numa máquina limpa e você chega exatamente no ponto em que o projeto está hoje:
+Runbook de reprodução do nosso servidor de Skyrim RP (skymp), partindo de um
+**fork limpo do repositório oficial** (`skyrim-multiplayer/skymp`). Siga isto do
+zero numa máquina limpa e você chega exatamente no ponto em que o projeto está:
 build funcionando, cliente conectando, spawn em Riverwood, morte/respawn
 sincronizados, gamemode com hot-reload.
 
-Foi uma saga longa pra descobrir tudo isto — aqui está condensado pra você não
-repetir a dor.
+Foi uma saga longa pra descobrir tudo isto — aqui está condensado. Este arquivo é
+**auto-suficiente**: os patches de código e os arquivos de config estão embutidos
+aqui, não dependem de nenhum outro repositório.
 
 ---
 
-## 0. Antes de tudo: de onde forkar
+## 0. O que este guia adiciona por cima do fork oficial
 
-**Forke de `github.com/lucasvaranda/skymp`, branch `main`.** NÃO forke do
-oficial (`skyrim-multiplayer/skymp`).
+Você vai forkar/clonar o **oficial** (`skyrim-multiplayer/skymp`). Ele **não**
+tem duas coisas que a gente descobriu serem necessárias — as duas estão embutidas
+neste documento:
 
-Motivo: a nossa `main` já contém três coisas essenciais que o oficial não tem:
-- os **patches do cliente** que fazem o multiplayer funcionar neste runtime
-  (commits `feafa4ee` e `56018d66` — detalhados no Apêndice A);
-- a pasta **`rp-config/`** com o `gamemode.js`, o `server-settings.json` (spawn
-  de Riverwood) e este próprio documento (commit `505c5574`).
+1. **Patches do cliente** (Seção 4) — sem eles o cliente conecta mas fica
+   "fantasma" (não anda, não morre). Obrigatório aplicar antes de buildar.
+2. **Config de RP** (Seção 7) — o `gamemode.js` e o `server-settings.json` com o
+   spawn de Riverwood. Copiados pra `build/dist/server` depois de buildar.
 
-Se por algum motivo forkarem do oficial, é obrigatório aplicar os patches do
-Apêndice A na mão, senão o cliente conecta mas fica "fantasma" (não anda, não
-morre).
-
-Só o repo **skymp** precisa ser buildado pra ter o servidor + cliente no ar. Os
-outros (launcher, NirnLabUIPlatform, ied-dev) são para depois.
+Só o repo **skymp** precisa ser buildado. Os outros (launcher, NirnLabUIPlatform,
+ied-dev) são pra depois.
 
 ---
 
@@ -46,10 +44,9 @@ outros (launcher, NirnLabUIPlatform, ied-dev) são para depois.
 | **.NET Framework** | 4.8 (Developer Pack) | SDK 4.6+ exigido |
 | **CMake** | 3.19+ | Use o que vem no VS 2022 |
 
-> **IMPORTANTE — toolset:** buildar com **VS 2022 (v143)** é o caminho oficial e
-> testado pelo skymp. Buildar com **VS 2026 (v145)** foi possível mas exigiu 3
-> gambiarras e não vale a pena. Se a máquina do seu amigo só tem VS 2026, veja o
-> Apêndice C. **Recomendação: instale o VS 2022 e ignore o VS 2026.**
+> **Toolset:** builde com **VS 2022 (v143)** — é o caminho oficial e testado. Com
+> **VS 2026 (v145)** dá pra fazer, mas exige 3 gambiarras e não vale a pena
+> (Apêndice C). **Recomendação: instale o VS 2022 e ignore o VS 2026.**
 
 ---
 
@@ -71,325 +68,418 @@ winget install --id OpenJS.NodeJS.LTS -e --silent
 winget install --id Python.Python.3.9 -e --silent
 ```
 
-Depois, abrindo um **novo** PowerShell (pra pegar o PATH atualizado):
+Depois, num **novo** PowerShell (pra pegar o PATH atualizado):
 
 ```powershell
 npm install --global yarn
-```
-
-Confira:
-
-```powershell
 node --version    # v24.x
 yarn --version    # 1.22.x
 python --version  # Python 3.9.x
 ```
 
-> **Gotcha do PATH:** logo depois de instalar, o PATH da sessão atual pode não
-> ter node/yarn/python. Abra um shell novo, ou recarregue o PATH do registro. Se
-> o build reclamar de "yarn não reconhecido", é isso.
+> **Gotcha do PATH:** logo depois de instalar, a sessão atual pode não ter
+> node/yarn/python. Abra um shell novo. Se o build reclamar de "yarn não
+> reconhecido", é isso.
 
 ---
 
-## 3. Máquina de DEV — clonar e buildar
-
-### 3.1 Clonar com submódulos
+## 3. Clonar o repo (fork do oficial)
 
 ```powershell
-cd C:\Users\<voce>\projects\skyrim-rp    # ou onde preferir
-git clone --recurse-submodules https://github.com/<SEU-AMIGO>/skymp.git skymp
+cd C:\Users\<voce>\projects\skyrim-rp   # ou onde preferir
+git clone --recurse-submodules https://github.com/<SEU-FORK-DO-OFICIAL>/skymp.git skymp
 cd skymp
 ```
 
 O único submódulo é o `vcpkg`. Se esquecer o `--recurse-submodules`:
+`git submodule update --init`.
 
-```powershell
-git submodule update --init
+---
+
+## 4. Aplicar os patches do cliente (OBRIGATÓRIO, antes de buildar)
+
+Raiz do problema: neste runtime, `sp.Game.getModCount` **não é exposto** como
+método (é uma função que o SKSE adiciona, e o SkyrimPlatform só a trata via
+`callNative`). Isso quebra o cliente em dois pontos, então precisamos de dois
+ajustes (3 mudanças no total, em 7 arquivos de `skymp5-client/src`).
+
+### Jeito fácil: salvar e aplicar como patch
+
+Copie **todo** o bloco abaixo pra um arquivo `rp-patches.diff` na raiz do repo, e
+rode `git apply rp-patches.diff`:
+
+```diff
+diff --git a/skymp5-client/src/services/services/remoteServer.ts b/skymp5-client/src/services/services/remoteServer.ts
+--- a/skymp5-client/src/services/services/remoteServer.ts
++++ b/skymp5-client/src/services/services/remoteServer.ts
+@@ -572,9 +572,23 @@ export class RemoteServer extends ClientListener {
+           if (!spawnTask.running) {
+             spawnTask.running = true;
+ 
++            const doSpawn = () => {
++            // Game.getModCount/getModName are handled by callNative's special
++            // case (reads TESDataHandler directly). The generated Game class does
++            // not expose them as methods on this runtime, so call them through
++            // callNative. It throws while still at the main menu (no data handler
++            // yet), so retry each tick until the world is loaded.
++            let modCount: number;
++            try {
++              modCount = this.sp.callNative("Game", "getModCount", undefined) as number;
++            } catch (e) {
++              once('tick', doSpawn);
++              return;
++            }
++
+             let loadOrder = new Array<string>();
+-            for (let i = 0; i < this.sp.Game.getModCount(); ++i) {
+-              loadOrder.push(this.sp.Game.getModName(i));
++            for (let i = 0; i < modCount; ++i) {
++              loadOrder.push(this.sp.callNative("Game", "getModName", undefined, i) as string);
+             }
+ 
+             logTrace(this, `loading game in world/cell`, msg.transform.worldOrCell.toString(16));
+@@ -612,6 +626,8 @@ export class RemoteServer extends ClientListener {
+                 applyAppearanceToPlayer(msg.appearance);
+               }
+             });
++            };
++            doSpawn();
+           }
+         });
+       });
+diff --git a/skymp5-client/src/services/services/sweetCameraEnforcementService.ts b/skymp5-client/src/services/services/sweetCameraEnforcementService.ts
+--- a/skymp5-client/src/services/services/sweetCameraEnforcementService.ts
++++ b/skymp5-client/src/services/services/sweetCameraEnforcementService.ts
+@@ -446,6 +446,9 @@ export class SweetCameraEnforcementService extends ClientListener {
+     }
+ 
+     private hasSweetPie(): boolean {
++        if (typeof this.sp.Game.getModCount !== "function") {
++            return false;
++        }
+         const modCount = this.sp.Game.getModCount();
+         for (let i = 0; i < modCount; ++i) {
+             if (this.sp.Game.getModName(i).toLowerCase().includes('sweetpie')) {
+diff --git a/skymp5-client/src/services/services/sweetTaffyDynamicPerksService.ts b/skymp5-client/src/services/services/sweetTaffyDynamicPerksService.ts
+--- a/skymp5-client/src/services/services/sweetTaffyDynamicPerksService.ts
++++ b/skymp5-client/src/services/services/sweetTaffyDynamicPerksService.ts
+@@ -160,6 +160,9 @@ export class SweetTaffyDynamicPerksService extends ClientListener {
+   }
+ 
+   private hasSweetPie(): boolean {
++    if (typeof this.sp.Game.getModCount !== "function") {
++      return false;
++    }
+     const modCount = this.sp.Game.getModCount();
+     for (let i = 0; i < modCount; ++i) {
+       if (this.sp.Game.getModName(i).toLowerCase().includes('sweetpie')) {
+diff --git a/skymp5-client/src/services/services/sweetTaffyPlayerCombatService.ts b/skymp5-client/src/services/services/sweetTaffyPlayerCombatService.ts
+--- a/skymp5-client/src/services/services/sweetTaffyPlayerCombatService.ts
++++ b/skymp5-client/src/services/services/sweetTaffyPlayerCombatService.ts
+@@ -340,6 +340,9 @@ export class SweetTaffyPlayerCombatService extends ClientListener {
+   };
+ 
+   private hasSweetPie(): boolean {
++    if (typeof this.sp.Game.getModCount !== "function") {
++      return false;
++    }
+     const modCount = this.sp.Game.getModCount();
+     for (let i = 0; i < modCount; ++i) {
+       if (this.sp.Game.getModName(i).toLowerCase().includes('sweetpie')) {
+diff --git a/skymp5-client/src/services/services/sweetTaffySkillMenuService.ts b/skymp5-client/src/services/services/sweetTaffySkillMenuService.ts
+--- a/skymp5-client/src/services/services/sweetTaffySkillMenuService.ts
++++ b/skymp5-client/src/services/services/sweetTaffySkillMenuService.ts
+@@ -32,6 +32,9 @@ export class SweetTaffySkillMenuService extends ClientListener {
+     }
+ 
+     private hasSweetPie(): boolean {
++        if (typeof this.sp.Game.getModCount !== "function") {
++            return false;
++        }
+         const modCount = this.sp.Game.getModCount();
+         for (let i = 0; i < modCount; ++i) {
+             if (this.sp.Game.getModName(i).toLowerCase().includes('sweetpie')) {
+diff --git a/skymp5-client/src/services/services/sweetTaffyStaticPerksService.ts b/skymp5-client/src/services/services/sweetTaffyStaticPerksService.ts
+--- a/skymp5-client/src/services/services/sweetTaffyStaticPerksService.ts
++++ b/skymp5-client/src/services/services/sweetTaffyStaticPerksService.ts
+@@ -33,6 +33,9 @@ export class SweetTaffyStaticPerksService extends ClientListener {
+     }
+ 
+     private hasSweetPie(): boolean {
++        if (typeof this.sp.Game.getModCount !== "function") {
++            return false;
++        }
+         const modCount = this.sp.Game.getModCount();
+         for (let i = 0; i < modCount; ++i) {
+             if (this.sp.Game.getModName(i).toLowerCase().includes('sweetpie')) {
+diff --git a/skymp5-client/src/services/services/deathService.ts b/skymp5-client/src/services/services/deathService.ts
+--- a/skymp5-client/src/services/services/deathService.ts
++++ b/skymp5-client/src/services/services/deathService.ts
+@@ -9,6 +9,9 @@ export class DeathService extends ClientListener {
+   constructor(private sp: Sp, private controller: CombinedController) {
+     super();
+     controller.once("update", () => this.onceUpdate());
++    // Re-apply deferred kill after every game load: loading a save resets it,
++    // and the spawn/respawn flow loads saves via LoadGameService.
++    controller.emitter.on("gameLoad", () => this.onceUpdate());
+     controller.emitter.on("applyDeathStateEvent", (e) => this.onApplyDeathState(e));
+     this.hookDisableKillMoves();
+     this.hookDisableStagger();
+@@ -21,7 +24,15 @@ export class DeathService extends ClientListener {
+ 
+   private onceUpdate() {
+     const player = this.sp.Game.getPlayer();
+-    player?.startDeferredKill();
++    if (!player) {
++      // Player not ready yet (e.g. still at the main menu) — retry each update
++      // until it exists. Without this, deferred kill is silently skipped and
++      // the player can die locally (vanilla death + save reload), which kicks
++      // the client into single-player mode.
++      this.controller.once("update", () => this.onceUpdate());
++      return;
++    }
++    player.startDeferredKill();
+   }
+ 
+   private onApplyDeathState(e: ApplyDeathStateEvent) {
 ```
 
-### 3.2 Bootstrap do vcpkg
+**O que cada patch faz:**
+- **remoteServer.ts + os 5 `sweet*Service.ts`** — evitam que o `getModCount`
+  ausente derrube a inicialização (o que impedia a conexão) e fazem o spawn usar
+  `callNative`. Sem isto, o cliente nunca conecta.
+- **deathService.ts** — re-arma o `startDeferredKill` até o player existir e a
+  cada `gameLoad`; sem isto o player morre "à moda vanilla", o jogo recarrega o
+  save e o cliente cai pro modo single-player, fechando a conexão.
+
+> Se o `git apply` reclamar de contexto (line numbers diferentes por causa de
+> updates do oficial), aplique à mão: a mudança dos 5 `sweet*Service.ts` é
+> idêntica — só inserir o `if (typeof this.sp.Game.getModCount !== "function") return false;`
+> como primeira linha de cada `hasSweetPie()`.
+
+---
+
+## 5. Configurar e buildar (Developer PowerShell do VS 2022)
+
+Abra o atalho **"Developer PowerShell for VS 2022"** no menu Iniciar (é o caminho
+sem dor — já tem o `cl.exe` no PATH). Dentro da pasta `skymp`:
 
 ```powershell
 .\vcpkg\bootstrap-vcpkg.bat
-```
-
-### 3.3 Configurar e buildar (dentro do Developer PowerShell do VS 2022)
-
-O jeito mais confiável é rodar tudo dentro do ambiente do VS 2022, pra ter o
-`cl.exe` no PATH. Abra o **"Developer PowerShell for VS 2022"** (menu Iniciar),
-OU carregue o ambiente manualmente:
-
-```powershell
-# Descobre o instanceId do VS 2022
-& "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -products Microsoft.VisualStudio.Product.BuildTools -format value -property instanceId
-# Carrega o Dev Shell (troque <ID> pelo instanceId acima)
-Import-Module "C:\Program Files (x86)\Microsoft Visual Studio\Installer\..\...\Microsoft.VisualStudio.DevShell.dll"  # ou use o atalho "Developer PowerShell for VS 2022"
-```
-
-> Na prática: **abra o atalho "Developer PowerShell for VS 2022"** no menu
-> Iniciar — é o caminho sem dor. O resto deste passo assume que você está nele.
-
-Configurar (dentro da pasta `skymp`):
-
-```powershell
 mkdir build
 cd build
 cmake .. -G "Visual Studio 17 2022" -A x64
-```
-
-- **Sem Skyrim instalado nesta máquina?** É suportado — não passe `-DSKYRIM_DIR`.
-  Alguns testes são pulados e alguns scripts Papyrus usam prebuilts. Foi como
-  buildamos.
-- Se você **tem** o Skyrim nesta máquina, pode passar
-  `-DSKYRIM_DIR="C:/Program Files (x86)/Steam/steamapps/common/Skyrim Special Edition"`
-  pra usar o compilador oficial de scripts.
-- Este passo baixa e compila ~60 dependências via vcpkg. **Demora ~20-30 min na
-  primeira vez.** As próximas usam cache.
-
-Buildar:
-
-```powershell
 cmake --build . --config Release
 ```
 
-### 3.4 Artefatos
+- **Sem Skyrim nesta máquina?** É suportado — não passe `-DSKYRIM_DIR` (alguns
+  testes são pulados). Foi como buildamos.
+- Com Skyrim aqui, pode passar
+  `-DSKYRIM_DIR="C:/Program Files (x86)/Steam/steamapps/common/Skyrim Special Edition"`.
+- O configure baixa/compila ~60 dependências via vcpkg — **~20-30 min na primeira
+  vez**; as próximas usam cache.
 
-Saem em `build\dist\`:
-- `build\dist\server\` — servidor (gamemode.js, server-settings.json, launch_server.bat, dist_back/…)
-- `build\dist\client\Data\` — o mod do cliente (SkyrimPlatform.dll, MpClientPlugin.dll, scripts, CEF)
-- `build\dist\papyrus-vm\`
-
----
-
-## 4. Restaurar a config de RP (gamemode + spawn)
-
-A pasta `build\dist\server\` é **apagada num rebuild limpo**. Por isso a nossa
-config vive versionada em `rp-config\`. Depois de cada build, copie de volta:
-
-```powershell
-copy rp-config\gamemode.js         build\dist\server\gamemode.js /Y
-copy rp-config\server-settings.json build\dist\server\server-settings.json /Y
-```
-
-- **`gamemode.js`** — lógica de servidor. Tem hot-reload (salvou, recarregou, sem
-  reiniciar). Registra eventos por atribuição direta: `mp.onDeath = fn` (NÃO
-  `mp.on("onDeath", fn)`). Atualmente: contador de morte persistente + o
-  capturador `[STARTPOINT]`.
-- **`server-settings.json`** — contém o spawn de Riverwood (seção 6). NÃO tem
-  hot-reload: mudou, tem que reiniciar o servidor.
+Artefatos saem em `build\dist\`: `server\`, `client\Data\`, `papyrus-vm\`.
 
 ---
 
-## 5. Servidor — arquivos master (.esm)
+## 6. Servidor — arquivos master (.esm)
 
-O servidor precisa dos 5 masters do Skyrim na pasta `data`. Copie da instalação
-do Skyrim (a máquina que roda o servidor precisa ter o Skyrim, OU copie os .esm
-de outra máquina):
+Copie os 5 masters do Skyrim pra pasta `data` do servidor:
 
 ```powershell
 $SK = "C:\Program Files (x86)\Steam\steamapps\common\Skyrim Special Edition\Data"
 $DST = "build\dist\server\data"
-copy "$SK\Skyrim.esm"     $DST /Y
-copy "$SK\Update.esm"     $DST /Y
-copy "$SK\Dawnguard.esm"  $DST /Y
-copy "$SK\HearthFires.esm" $DST /Y
-copy "$SK\Dragonborn.esm" $DST /Y
+copy "$SK\Skyrim.esm" $DST /Y ; copy "$SK\Update.esm" $DST /Y ; copy "$SK\Dawnguard.esm" $DST /Y ; copy "$SK\HearthFires.esm" $DST /Y ; copy "$SK\Dragonborn.esm" $DST /Y
 ```
-
-O `loadOrder` no `server-settings.json` já lista esses 5.
 
 ---
 
-## 6. Ponto de spawn (Riverwood)
+## 7. Config de RP — gamemode.js + server-settings.json
 
-Já está no `rp-config\server-settings.json`:
+A pasta `build\dist\server\` é **apagada num rebuild limpo**, então guarde estes
+dois arquivos versionados fora dela e copie de volta após cada build. Cole o
+conteúdo abaixo por cima dos arquivos gerados em `build\dist\server\`.
+
+### `build\dist\server\server-settings.json`
+
+O spawn de Riverwood está aqui (`startPoints`). `0x3c` = worldspace Tamriel;
+`[21941, -44792]` = marcador de Riverwood; o chão ali é Z ≈ -119, usamos **-90**
+de margem. **Só afeta personagens NOVOS**; não tem hot-reload (mudou, reinicie o
+servidor).
 
 ```json
-"startPoints": [
-  { "pos": [21941, -44792, -90], "worldOrCell": "0x3c", "angleZ": 0 }
-]
+{
+  "dataDir": "data",
+  "loadOrder": ["Skyrim.esm", "Update.esm", "Dawnguard.esm", "HearthFires.esm", "Dragonborn.esm"],
+  "master": "",
+  "maxPlayers": 100,
+  "name": "My Server",
+  "npcEnabled": false,
+  "npcSettings": {},
+  "offlineMode": true,
+  "port": 7777,
+  "startPoints": [
+    { "pos": [21941, -44792, -90], "worldOrCell": "0x3c", "angleZ": 0 }
+  ]
+}
 ```
 
-- `0x3c` = worldspace **Tamriel**. `[21941, -44792]` = marcador de Riverwood. O
-  chão ali é Z ≈ -119; usamos **-90** pra dar uma margem de assentamento.
-- Como achamos o Z: método **"nasce alto e cai"** — setar Z=8000, logar a posição
-  do jogador a cada segundo pelo gamemode, ler o Z onde ele pousa.
-- **Só afeta personagens NOVOS.** Personagens existentes carregam da posição
-  salva. Pra forçar spawn novo, apague `build\dist\server\world\changeForms\*.json`.
-- **NUNCA use `coc`/teleporte de console no skymp** — crasha
-  (`EXCEPTION_ACCESS_VIOLATION` em MovementControllerNPC). Pra capturar novos
-  pontos de spawn, ande até o local e leia o `[STARTPOINT]` no log do servidor.
+### `build\dist\server\gamemode.js`
 
-Rodar o servidor: duplo-clique em `build\dist\server\launch_server.bat` (ou
-`node dist_back\skymp5-server.js` dentro da pasta). Escuta em **UDP 7777** (jogo)
-e TCP 3000 (recursos). No boot deve aparecer `=== Gamemode ... carregado! ===`.
+Lógica de servidor (global `mp`). Tem hot-reload (salvou, recarregou, sem
+reiniciar). Eventos são registrados por atribuição direta: `mp.onDeath = fn`
+(NÃO `mp.on("onDeath", fn)`). Este tem o contador de morte persistente + um
+capturador `[STARTPOINT]` que loga a posição do jogador (útil pra achar novos
+pontos de spawn; remova depois pra limpar o console).
+
+```js
+console.log("=== Gamemode Skyrim RP carregado! ===");
+
+// Propriedade persistente (salva no banco automaticamente)
+mp.makeProperty("deathCount", {
+  isVisibleByOwner: true, isVisibleByNeighbors: false, updateOwner: "", updateNeighbor: ""
+});
+
+mp["onDeath"] = (...args) => {
+  const actorId = args[0];
+  if (typeof actorId === "number") {
+    const mortes = (mp.get(actorId, "deathCount") ?? 0) + 1;
+    mp.set(actorId, "deathCount", mortes);
+    console.log(`[MORTE] ator ${actorId.toString(16)} — total: ${mortes}`);
+  }
+};
+mp["onRespawn"] = (...args) => console.log("[RESPAWN]", JSON.stringify(args));
+
+// Capturador de startPoint: pega o ator do 1o usuário conectado e loga posição
+function getConnectedActor() {
+  for (let uid = 1; uid <= 32; uid++) {
+    try { const a = mp.getUserActor(uid); if (a && a !== 0) return a; } catch (e) {}
+  }
+  return 0;
+}
+if (globalThis.__rpCapInterval) clearInterval(globalThis.__rpCapInterval);
+globalThis.__rpCapInterval = setInterval(() => {
+  try {
+    const actor = getConnectedActor(); if (!actor) return;
+    const pos = mp.getActorPos(actor), angle = mp.get(actor, "angle"), woc = mp.getActorCellOrWorld(actor);
+    if (!Array.isArray(pos) || !Array.isArray(angle)) return;
+    const r = (n) => Math.round(n * 100) / 100;
+    const sp = { pos: [r(pos[0]), r(pos[1]), r(pos[2])], worldOrCell: "0x" + (woc >>> 0).toString(16), angleZ: r(angle[2]) };
+    const key = JSON.stringify(sp);
+    if (key !== globalThis.__rpCapLast) { globalThis.__rpCapLast = key; console.log("[STARTPOINT] " + key); }
+  } catch (e) {}
+}, 1000);
+```
+
+> **Capturar novos spawns:** ande até o ponto (a pé!) e leia o `[STARTPOINT]` no
+> log. **NUNCA use `coc`/teleporte de console** — crasha o skymp
+> (`EXCEPTION_ACCESS_VIOLATION` em MovementControllerNPC). Pra achar o Z de um
+> ponto novo, use o truque "nasce alto e cai": set Z alto (ex: 8000) no
+> startPoint, entre, caia, e leia o Z onde pousou. Personagem novo por profileId
+> (Seção 9.7); pra resetar, apague `build\dist\server\world\changeForms\*.json`.
+
+Rodar: duplo-clique em `build\dist\server\launch_server.bat`. Escuta em UDP 7777.
+No boot deve aparecer `=== Gamemode ... carregado! ===`.
 
 ---
 
-## 7. Máquina do JOGADOR (cliente) — a parte que mais deu dor
+## 8. Máquina do JOGADOR (cliente) — a parte que mais deu dor
 
-Isto vale pra você E pro seu amigo. Cada jogador precisa disto na própria
-máquina.
+Vale pra todos os jogadores, cada um na própria máquina.
 
-### 7.1 Skyrim SE 1.6.1170
+### 8.1 Skyrim SE 1.6.1170
+Instale pela Steam. Confirme:
+`(Get-Item "...\Skyrim Special Edition\SkyrimSE.exe").VersionInfo.FileVersion` → `1.6.1170.0`.
+> Não faça downgrade pra 1.6.640 — a gente tentou e foi beco sem saída (o crash
+> era build sujo, não versão).
 
-Instale o Skyrim Special Edition pela Steam. A versão atual é a **1.6.1170** —
-é a que usamos. Confirme:
-
-```powershell
-(Get-Item "C:\Program Files (x86)\Steam\steamapps\common\Skyrim Special Edition\SkyrimSE.exe").VersionInfo.FileVersion
-```
-
-> Nós chegamos a fazer downgrade pra 1.6.640 tentando resolver um crash — **foi
-> beco sem saída**. O crash era build sujo, não versão. Fique na 1.6.1170.
-
-### 7.2 SKSE64 2.2.6 — INSTALE COMPLETO (este foi o erro nº 1)
-
-Baixe o **SKSE64 build 2.2.6** (para runtime 1.6.1170) de
-`https://skse.silverlock.org/` (a "Current Anniversary Edition build").
+### 8.2 SKSE64 2.2.6 — INSTALE COMPLETO (o erro nº 1)
+Baixe o **SKSE64 build 2.2.6** (Anniversary Edition, runtime 1.6.1170) de
+`https://skse.silverlock.org/`.
 
 **Copie a pasta `Data` INTEIRA do SKSE pra dentro do `Data` do Skyrim** — não só
-o loader e a dll. O pacote tem ~62 arquivos `.pex` em `Data/Scripts/`
-(`Actor.pex`, `Form.pex`, `ObjectReference.pex`, etc.) que o SkyrimPlatform
-**exige como arquivos soltos**. Sem eles, o "coração" Papyrus do SP nunca liga,
-o evento `update` nunca dispara, e o cliente conecta mas fica fantasma (não anda,
-não morre). Esse foi o bug mais difícil da noite inteira.
-
-Do pacote SKSE extraído:
+o loader/dll. O pacote tem ~62 `.pex` em `Data/Scripts/` (`Actor.pex`,
+`Form.pex`, `ObjectReference.pex`, etc.) que o SkyrimPlatform **exige como
+arquivos soltos**. Sem eles, o "coração" Papyrus nunca liga, o evento `update`
+nunca dispara, e o cliente conecta mas fica fantasma. Foi o bug mais difícil da
+noite.
 - `skse64_loader.exe` → raiz do Skyrim (junto do `SkyrimSE.exe`)
 - `skse64_1_6_1170.dll` → raiz do Skyrim
 - **`Data\` inteiro** (com `Scripts\*.pex`) → `Data\` do Skyrim
 
-> O erro dessa causa aparece SÓ no console de dentro do jogo (tecla `~`):
-> `Missing files: [...] reinstalling SkyrimPlatform or/and SKSE may fix that`.
-
-### 7.3 CrashLogger SSE AE 1.24.0
-
-Baixe de `github.com/alandtse/CrashLoggerSSE/releases`. Copie pra
-`Data\SKSE\Plugins\`: `CrashLogger.dll` e `msdia140.dll`. Crash logs vão pra
+### 8.3 CrashLogger SSE AE 1.24.0
+De `github.com/alandtse/CrashLoggerSSE/releases`, copie `CrashLogger.dll` e
+`msdia140.dll` pra `Data\SKSE\Plugins\`. Logs em
 `Documents\My Games\Skyrim Special Edition\SKSE\crash-*.log`.
 
-### 7.4 Deploy do cliente skymp
-
-Copie **todo** o conteúdo de `build\dist\client\Data\` (da máquina de build) pra
-dentro do `Data\` do Skyrim:
-
+### 8.4 Deploy do cliente skymp
+Copie **todo** o `build\dist\client\Data\` pra dentro do `Data\` do Skyrim:
 ```powershell
 robocopy "<build>\dist\client\Data" "C:\Program Files (x86)\Steam\steamapps\common\Skyrim Special Edition\Data" /E
 ```
+Confirme em `Data\SKSE\Plugins\`: `SkyrimPlatform.dll` e `MpClientPlugin.dll`.
 
-Confirme que ficaram em `Data\SKSE\Plugins\`: `SkyrimPlatform.dll` e
-`MpClientPlugin.dll`.
-
-### 7.5 Criar a pasta PluginsDev (senão crasha na inicialização)
-
+### 8.5 Criar a pasta PluginsDev (senão crasha na inicialização)
 ```powershell
 mkdir "C:\Program Files (x86)\Steam\steamapps\common\Skyrim Special Edition\Data\Platform\PluginsDev"
 ```
+O SP monitora `Plugins;PluginsDev` e só tolera "path not found" (cód. 3), não
+"file not found" (cód. 2). Criar a pasta vazia resolve o erro fatal.
 
-O SkyrimPlatform monitora `Data/Platform/Plugins;Data/Platform/PluginsDev`. A
-pasta `PluginsDev` não existe por padrão e o SP só tolera o erro "path not found"
-(código 3), não "file not found" (código 2). Criar a pasta vazia resolve o erro
-fatal.
+### 8.6 DESLIGAR o Smart App Control (Windows 11)
+O SAC bloqueia DLLs não-assinadas — inclusive o `MpClientPlugin.dll` compilado
+(sintoma: `Unable to load MpClientPlugin, error code 4551`). Desligue em:
+**Segurança do Windows → Controle de aplicativos e navegador → Configurações do
+Controle Inteligente de Aplicativos → Desativado**.
+> Em Win11 recente (update abr/2026+) o toggle é reversível. Defender +
+> SmartScreen continuam ativos.
 
-### 7.6 DESLIGAR o Smart App Control (Windows 11)
-
-O SAC bloqueia DLLs não-assinadas — inclusive o `MpClientPlugin.dll` que a gente
-compila. O sintoma é o cliente carregar mas nunca conectar (`Unable to load
-MpClientPlugin, error code 4551` = "política de Controle de Aplicativo bloqueou
-este arquivo").
-
-Desligue em: **Segurança do Windows → Controle de aplicativos e navegador →
-Configurações do Controle Inteligente de Aplicativos → Desativado**.
-
-> Em builds recentes do Win11 (update de abril/2026+) o toggle é **reversível**
-> (liga/desliga sem reinstalar). Em builds antigas, desligar é de mão única
-> (só religa reinstalando o Windows). Defender + SmartScreen continuam ativos de
-> qualquer forma.
-
-### 7.7 Apontar o cliente pro servidor
-
+### 8.7 Apontar o cliente pro servidor
 Edite `Data\Platform\Plugins\skymp5-client-settings.txt`:
-
 ```json
-{
-  "gameData": { "profileId": 1 },
-  "server-ip": "127.0.0.1",
-  "server-port": 7777
-}
+{ "gameData": { "profileId": 1 }, "server-ip": "127.0.0.1", "server-port": 7777 }
 ```
-
-- `server-ip`: `127.0.0.1` pra teste local; pra jogar com o amigo, o **IP do
-  Hamachi** da máquina que roda o servidor.
-- `profileId`: cada número = um personagem persistente diferente. Primeira
-  conexão de um profileId novo → abre a criação de personagem (RaceMenu) e cria.
-  Reconexão → carrega o mesmo personagem.
+- `server-ip`: `127.0.0.1` local; pra jogar com o amigo, o **IP do Hamachi** da
+  máquina do servidor.
+- `profileId`: cada número = um personagem persistente. Profile novo → cria
+  personagem (RaceMenu). Reconexão → carrega o mesmo.
 
 ---
 
-## 8. Primeiro teste
-
-1. Suba o **servidor** (`launch_server.bat`) — janela preta de console, deixe
-   aberta. Deve aparecer `Gamemode ... carregado`.
-2. Abra o jogo pelo **`skse64_loader.exe`** — NÃO pelo botão "Jogar" da Steam nem
-   pelo `SkyrimSE.exe`.
-3. Você **entra conectado automaticamente**. NÃO clique em "New" no menu — isso
-   dispara a intro vanilla de Helgen (a carroça), que buga. No skymp você ignora
-   o menu; o servidor te spawna.
-4. Primeira vez com um profileId novo: abre o RaceMenu → cria o personagem →
-   você nasce em Riverwood.
-5. No console do servidor deve aparecer `Creating character` / `logged as` e os
-   `[STARTPOINT]` mostrando você andando.
+## 9. Primeiro teste
+1. Suba o **servidor** (`launch_server.bat`) — deixe a janela aberta.
+2. Abra o jogo pelo **`skse64_loader.exe`** (NÃO pela Steam nem pelo `SkyrimSE.exe`).
+3. Você **entra conectado**. NÃO clique "New" no menu (dispara a intro vanilla e
+   buga). O skymp te spawna sozinho.
+4. Profile novo → RaceMenu → cria → nasce em Riverwood.
+5. No console do servidor: `Creating character` / `logged as` e `[STARTPOINT]`.
 
 ---
 
-## Apêndice A — Os patches do cliente (por que existem)
-
-Estes vivem no código-fonte do cliente (`skymp5-client/src/…`) e já estão na
-`main` do `lucasvaranda/skymp`. Só precisa reaplicar se forkar do oficial.
-
-Raiz do problema: neste runtime, `sp.Game.getModCount` **não é exposto** como
-método (é uma função que o SKSE adiciona, e o SkyrimPlatform só a trata via
-`callNative`). Isso quebrava o cliente em dois pontos:
-
-1. **`feafa4ee` — sobreviver ao getModCount ausente.** Os 5 serviços "SweetPie"
-   chamavam `getModCount()` no construtor; o erro abortava o `main()` e nenhum
-   serviço registrava → o cliente nunca conectava. Fix: guardar `hasSweetPie()`
-   com `if (typeof this.sp.Game.getModCount !== "function") return false;`. E no
-   handler de spawn (`remoteServer.ts`), trocar `Game.getModCount()`/`getModName`
-   por `this.sp.callNative("Game", "getModCount"/"getModName", …)`, com retry por
-   tick até o mundo carregar.
-2. **`56018d66` — retry do deferred kill.** O `startDeferredKill` rodava num
-   único `once("update")` que podia disparar antes do player existir; sem ele, o
-   player morria "à moda vanilla", o jogo recarregava o save e o cliente caía pro
-   modo single-player, fechando a conexão. Fix: re-armar até o player existir e
-   re-aplicar a cada `gameLoad`.
-
----
-
-## Apêndice B — Troubleshooting (sintoma → causa)
+## Apêndice A — Troubleshooting (sintoma → causa)
 
 | Sintoma | Causa / solução |
 |---|---|
 | Build: "yarn não é reconhecido" | PATH não recarregado. Abra shell novo. |
-| Build: vcpkg "Unable to find a valid Visual Studio instance" | Você está usando VS 2026. Use VS 2022 (v143). |
-| Jogo abre e fecha na hora, sem aviso | SKSE incompleto ou versão errada. Confira runtime 1.6.1170 + SKSE 2.2.6 completo. |
-| SKSE64 Loader: "Couldn't find skse64_steam_loader.dll" | Você misturou versões de SKSE. Use só os arquivos do 2.2.6. |
-| Crash no New Game (`RightHandWeaponSheatheHandler`) | Build sujo. Faça build limpo. NÃO é a versão do jogo. |
-| Cliente conecta mas fica fantasma (não anda/morre) | **SKSE Data/Scripts incompleto** (os .pex). Copie o Data inteiro do SKSE. |
-| `Unable to load MpClientPlugin, error code 4551` | Smart App Control ligado. Desligue (7.6). |
-| `DirectoryMonitor(Data/Platform/PluginsDev) failed with code 2` | Pasta PluginsDev não existe. Crie-a vazia (7.5). |
-| Nasce sempre no mesmo lugar depois de mudar o spawn | Servidor não reiniciado (settings não têm hot-reload) OU o profileId já tem personagem salvo. Reinicie o servidor e/ou use profileId novo / apague `world/changeForms`. |
+| Build: vcpkg "Unable to find a valid Visual Studio instance" | Você está no VS 2026. Use VS 2022 (v143). |
+| Jogo abre e fecha na hora, sem aviso | SKSE incompleto/versão errada. Runtime 1.6.1170 + SKSE 2.2.6 completo. |
+| "Couldn't find skse64_steam_loader.dll" | Misturou versões de SKSE. Use só os arquivos do 2.2.6. |
+| Crash no New Game (`RightHandWeaponSheatheHandler`) | Build sujo. Build limpo. NÃO é a versão do jogo. |
+| Conecta mas fica fantasma (não anda/morre) | **SKSE Data/Scripts incompleto** (os .pex). Copie o Data inteiro do SKSE. |
+| Conecta mas nunca spawna / `getModCount is not a function` | Patches do cliente (Seção 4) não aplicados. |
+| `Unable to load MpClientPlugin, error code 4551` | Smart App Control ligado. Desligue (8.6). |
+| `DirectoryMonitor(...PluginsDev) failed with code 2` | Pasta PluginsDev não existe. Crie-a vazia (8.5). |
+| Nasce sempre no mesmo lugar após mudar spawn | Servidor não reiniciado (settings sem hot-reload) OU profileId já tem personagem. Reinicie / use profileId novo / apague `world/changeForms`. |
 | `coc <cell>` crasha o jogo | `coc`/console de teleporte é incompatível com skymp. Não use. |
 
 ---
 
-## Apêndice C — Se a máquina só tem VS 2026 (v145)
+## Apêndice B — Se a máquina só tem VS 2026 (v145)
 
-Evite se puder — instale o VS 2022. Mas se for inevitável, foi preciso: (1)
-trocar o `vcpkg/vcpkg.exe` pelo mais novo embutido no VS
-(`VC\vcpkg\vcpkg.exe`); (2) adicionar o branch do "Visual Studio 18 2026" no
-helper legado `vcpkg/scripts/cmake/vcpkg_configure_cmake.cmake`; (3) relaxar o
-guard de versão no `CMakeLists.txt` raiz; (4) forçar `VCPKG_VISUAL_STUDIO_PATH`
-e usar o `cmake.exe` do VS no PATH. Detalhes ficaram no histórico do projeto —
-mas de novo: **use o VS 2022 e pule tudo isto.**
+Evite — instale o VS 2022. Se for inevitável, foi preciso: (1) trocar
+`vcpkg/vcpkg.exe` pelo embutido no VS (`VC\vcpkg\vcpkg.exe`); (2) adicionar o
+branch "Visual Studio 18 2026" em `vcpkg/scripts/cmake/vcpkg_configure_cmake.cmake`;
+(3) relaxar o guard de versão no `CMakeLists.txt` raiz; (4) forçar
+`VCPKG_VISUAL_STUDIO_PATH` e usar o `cmake.exe` do VS no PATH. **Mas de novo: use
+o VS 2022 e pule tudo isto.**
